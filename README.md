@@ -1,5 +1,7 @@
 # Daggerfall Character Creator — AI Enhanced Edition
 
+[![Made with pollinations.ai](https://raw.githubusercontent.com/pollinations/pollinations/main/packages/ui/src/brand/badge-made-with.svg)](https://pollinations.ai/?ref=badge)
+
 A fan-made character creator for *The Elder Scrolls II: Daggerfall* (1996), with
 live AI-generated portraits. Pick a race, class and gender, roll and tune the
 eight classic attributes, and generate a portrait of your hero.
