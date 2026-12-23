@@ -274,7 +274,11 @@ async function genPart(kind, prompt){
     body: JSON.stringify({ prompt, seed, width: 1024, height: 1280 })
   });
   if (res.status === 429) throw new Error('resting');
-  if (!res.ok) throw new Error('forge_error');
+  if (!res.ok) {
+    let d = '';
+    try { const j = await res.json(); d = j.detail || j.error || ''; } catch (e) {}
+    throw new Error(d ? 'Forge said: ' + d : 'forge_error');
+  }
   const blob = await res.blob();
   showShot(kind, URL.createObjectURL(blob));
 }
@@ -297,7 +301,8 @@ async function generate(){
     const resting = e.message === 'resting';
     frameNote('bust', resting
       ? 'The forge has painted its last hero for today — it rekindles at midnight UTC. Come back tomorrow!'
-      : 'The forge did not answer this time — press Generate Portraits to try again.');
+      : (e.message && e.message.startsWith('Forge said:') ? e.message
+        : 'The forge did not answer this time — press Generate Portraits to try again.'));
     frameNote('full', resting
       ? 'The forge is resting — portraits return at midnight UTC.'
       : 'Waiting on the portrait first — press Generate Portraits to try again.');
