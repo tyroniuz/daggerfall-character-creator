@@ -49,11 +49,9 @@
   .frames{display:flex;gap:16px}
   .shot{flex:1;min-width:0}
   .shot h3{font-family:Cinzel,serif;color:var(--gold);text-align:center;font-size:14px;letter-spacing:.18em;margin:0 0 8px}
-  .frame{border:2px solid var(--gold);border-radius:8px;background:#101014;
+  .frame{border:2px solid var(--gold);border-radius:8px;background:#101014;aspect-ratio:4/5;
          display:flex;align-items:center;justify-content:center;overflow:hidden;position:relative;
          box-shadow:0 0 34px rgba(255,217,74,.12)}
-  .frame.bust{aspect-ratio:4/5}
-  .frame.full{aspect-ratio:9/16}
   .frame img{width:100%;height:100%;object-fit:cover;display:none}
   .frame .placeholder{padding:22px;text-align:center;color:#8f897a;font-style:italic;font-size:16px}
   .frame .loading{position:absolute;inset:0;display:none;align-items:center;justify-content:center;
@@ -114,7 +112,7 @@
     <div class="frames">
       <div class="shot">
         <h3>PORTRAIT</h3>
-        <div class="frame bust">
+        <div class="frame">
           <div class="placeholder" id="ph-bust">Choose your hero, then press<br><strong>Generate Portraits</strong>.</div>
           <img id="img-bust" alt="AI-generated character bust portrait">
           <div class="loading" id="ld-bust">SUMMONING PORTRAIT…</div>
@@ -123,8 +121,8 @@
       </div>
       <div class="shot">
         <h3>FULL BODY</h3>
-        <div class="frame full">
-          <div class="placeholder" id="ph-full">Your hero, head to toe.</div>
+        <div class="frame">
+          <div class="placeholder" id="ph-full">Your hero, head to toe — drawn from the portrait, so they match.</div>
           <img id="img-full" alt="AI-generated full body character portrait">
           <div class="loading" id="ld-full">SUMMONING…</div>
         </div>
@@ -227,56 +225,116 @@ function genName(){
 }
 document.getElementById('namegen').onclick = genName;
 
+/* ---------- Portrait generation ----------
+   Free tier rule (verified): 1 image per 45 seconds per visitor network,
+   and a too-soon request returns a "free limit reached" PLACEHOLDER IMAGE
+   (HTTP 200) instead of an error — so success is checked by aspect ratio:
+   real results match the requested 1024x1280 (0.80); the placeholder does not.
+   The full-body shot uses Pollinations' kontext image-to-image model with
+   the bust portrait as the reference image, so both shots show the same hero. */
 let seed = Math.floor(Math.random()*999999);
-let timers = [];
-function clearTimers(){ timers.forEach(t => clearTimeout(t)); timers = []; }
+let timers = [], ticker = null;
+function clearAll(){
+  timers.forEach(t => clearTimeout(t)); timers = [];
+  if (ticker) { clearInterval(ticker); ticker = null; }
+}
+const EXPECT_RATIO = 1024/1280, RATIO_TOL = 0.06, FREE_WAIT_MS = 47000;
 
-function heroBase(){
+function heroText(){
   const race = raceSel.value, cls = clsSel.value, gender = document.getElementById('gender').value;
   const name = document.getElementById('charname').value.trim();
-  return { text:`${RACES[race].look}, a ${gender.toLowerCase()} ${cls.toLowerCase()} from The Elder Scrolls: Daggerfall${name ? `, named ${name}` : ''}`, name };
+  return `${RACES[race].look}, a ${gender.toLowerCase()} ${cls.toLowerCase()} from The Elder Scrolls: Daggerfall${name ? `, named ${name}` : ''}`;
 }
-function loadShot(kind, prompt, w, h, delayMs){
+function bustURL(prompt){
+  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1280&seed=${seed}&nologo=true&model=flux`;
+}
+function fullURL(prompt, refURL){
+  const base = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1280&seed=${seed}&nologo=true`;
+  return refURL ? `${base}&model=kontext&image=${encodeURIComponent(refURL)}` : `${base}&model=flux`;
+}
+function showShot(kind, url){
   const img = document.getElementById('img-'+kind);
-  const ld  = document.getElementById('ld-'+kind);
-  const ph  = document.getElementById('ph-'+kind);
-  const dl  = document.getElementById('dl-'+kind);
-  ph.style.display = 'none'; img.style.display = 'none'; dl.style.display = 'none';
-  ld.style.display = 'flex';
-  ld.textContent = delayMs ? 'BREWING — THE FREE FORGE MAKES ONE PICTURE AT A TIME…' : 'SUMMONING…';
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&seed=${seed}&nologo=true&model=flux`;
-  let tries = 0;
-  const attempt = () => {
-    tries++;
-    const probe = new Image();
-    probe.onload = () => {
-      img.src = url; img.style.display = 'block'; ld.style.display = 'none';
-      dl.href = url; dl.style.display = 'block';
-      document.getElementById('newseed').disabled = false;
-    };
-    probe.onerror = () => {
-      if (tries < 12) {
-        ld.textContent = 'THE FORGE IS BUSY — RETRYING…';
-        timers.push(setTimeout(attempt, 15000));
-      } else {
-        ld.style.display = 'none'; ph.style.display = 'block';
-        ph.textContent = 'The forge did not answer this time — press Generate Portraits to try again.';
-        document.getElementById('newseed').disabled = false;
-      }
-    };
-    probe.src = url + '&_try=' + tries;
+  img.src = url; img.style.display = 'block';
+  document.getElementById('ld-'+kind).style.display = 'none';
+  const dl = document.getElementById('dl-'+kind);
+  dl.href = url; dl.style.display = 'block';
+}
+function failShot(kind, msg){
+  document.getElementById('ld-'+kind).style.display = 'none';
+  const ph = document.getElementById('ph-'+kind);
+  ph.style.display = 'block'; ph.textContent = msg;
+  document.getElementById('newseed').disabled = false;
+}
+/* Load url into kind's frame; onBad fires when the answer is an error OR the placeholder. */
+function tryLoad(kind, url, triesLeft, onBad){
+  const ld = document.getElementById('ld-'+kind);
+  const probe = new Image();
+  probe.onload = () => {
+    const ratio = probe.naturalWidth / Math.max(1, probe.naturalHeight);
+    if (Math.abs(ratio - EXPECT_RATIO) <= RATIO_TOL) { showShot(kind, url); onBad(null); }
+    else if (triesLeft > 0) {
+      ld.textContent = 'THE FORGE IS BUSY — RETRYING…';
+      timers.push(setTimeout(() => tryLoad(kind, url, triesLeft-1, onBad), 15000));
+    } else onBad('placeholder');
   };
-  timers.push(setTimeout(attempt, delayMs || 0));
+  probe.onerror = () => {
+    if (triesLeft > 0) {
+      ld.textContent = 'THE FORGE IS BUSY — RETRYING…';
+      timers.push(setTimeout(() => tryLoad(kind, url, triesLeft-1, onBad), 15000));
+    } else onBad('error');
+  };
+  probe.src = url + '&_try=' + (Date.now() % 100000);
+}
+function startFullBody(bustUrl, hero, startedAt){
+  const ld = document.getElementById('ld-full');
+  const refPrompt = `Show this exact same character in a full body portrait, standing heroically, visible from head to toe, complete outfit, armor, weapons and boots, same face, same hairstyle, same clothing style. Highly detailed fantasy art, cinematic lighting.`;
+  const plainPrompt = `A highly detailed, fantasy-style FULL BODY portrait of ${hero}, standing heroically, visible from head to toe, complete outfit, armor, weapons and boots. Hyperrealistic, 4K, cinematic lighting, intricate details, epic pose.`;
+  const begin = () => {
+    ld.textContent = 'DRAWING YOUR HERO HEAD TO TOE…';
+    /* First choice: kontext image-to-image from the bust. Fallback: plain flux. */
+    tryLoad('full', fullURL(refPrompt, bustUrl), 3, (why) => {
+      if (why === null) { document.getElementById('newseed').disabled = false; return; }
+      ld.style.display = 'flex'; ld.textContent = 'REDRAWING FROM SCRATCH…';
+      tryLoad('full', fullURL(plainPrompt, null), 5, (why2) => {
+        if (why2 !== null) failShot('full', 'The forge did not answer this time — press Generate Portraits to try again.');
+        else document.getElementById('newseed').disabled = false;
+      });
+    });
+  };
+  const wait = Math.max(0, FREE_WAIT_MS - (Date.now() - startedAt));
+  if (wait > 0) {
+    ld.style.display = 'flex';
+    const tick = () => {
+      const left = Math.ceil((FREE_WAIT_MS - (Date.now() - startedAt)) / 1000);
+      if (left <= 0) { if (ticker) { clearInterval(ticker); ticker = null; } begin(); }
+      else ld.textContent = `FULL BODY IN ${left}… (THE FREE FORGE PAINTS ONE PICTURE EVERY 45 SECONDS)`;
+    };
+    tick(); ticker = setInterval(tick, 500);
+  } else begin();
 }
 function generate(){
-  clearTimers();
+  clearAll();
   document.getElementById('newseed').disabled = true;
-  const hero = heroBase();
-  const bustPrompt = `A highly detailed, fantasy-style portrait of ${hero.text}. Hyperrealistic, 4K, cinematic lighting, intense gaze, intricate details, epic pose.`;
-  const fullPrompt = `A highly detailed, fantasy-style FULL BODY portrait of ${hero.text}, standing heroically, visible from head to toe, complete outfit, armor, weapons and boots. Hyperrealistic, 4K, cinematic lighting, intricate details, epic pose.`;
+  ['bust','full'].forEach(k => {
+    document.getElementById('ph-'+k).style.display = 'none';
+    document.getElementById('img-'+k).style.display = 'none';
+    document.getElementById('dl-'+k).style.display = 'none';
+    const ld = document.getElementById('ld-'+k);
+    ld.style.display = 'flex'; ld.textContent = 'SUMMONING…';
+  });
+  const hero = heroText();
+  const bustPrompt = `A highly detailed, fantasy-style portrait of ${hero}. Hyperrealistic, 4K, cinematic lighting, intense gaze, intricate details, epic pose.`;
   document.getElementById('promptText').textContent = '“' + bustPrompt + '”';
-  loadShot('bust', bustPrompt, 1024, 1280, 0);
-  loadShot('full', fullPrompt, 832, 1472, 20000);
+  const startedAt = Date.now();
+  const bUrl = bustURL(bustPrompt);
+  tryLoad('bust', bUrl, 8, (why) => {
+    if (why !== null) {
+      failShot('bust', 'The forge did not answer this time — press Generate Portraits to try again.');
+      failShot('full', 'Waiting on the portrait first — press Generate Portraits to try again.');
+      return;
+    }
+    startFullBody(bUrl, hero, startedAt);
+  });
 }
 document.getElementById('gen').onclick = generate;
 document.getElementById('newseed').onclick = () => { seed = Math.floor(Math.random()*999999); generate(); };
