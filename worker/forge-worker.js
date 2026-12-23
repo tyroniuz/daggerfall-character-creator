@@ -1,9 +1,9 @@
-/* Daggerfall Forge v2 — paints portraits with FLUX.1-schnell on Workers AI.
+/* Daggerfall Forge v4 — paints portraits with FLUX.1-schnell on Workers AI.
    Bindings: AI (Workers AI), QUOTA (KV namespace).
-   v2 adds honest error reporting: any failure returns JSON with the real
-   error detail, and a separate "hits" counter records whether a /generate
-   request reached the Worker at all (separates CORS/preflight failures
-   from Workers AI failures). */
+   v4 fix (Dec 23): the binding's schema for flux-1-schnell accepts ONLY
+   { prompt } — seed/width/height/num_steps are rejected (error 5006,
+   proven by the v3 /selftest). So the forge sends the prompt alone.
+   Keeps: honest error JSON, hits counter, lastError memory, /selftest. */
 
 const MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const DAILY_CAP = 44;
@@ -27,10 +27,21 @@ export default {
     if (url.pathname === '/quota') {
       const used = parseInt((await env.QUOTA.get(todayKey())) || '0', 10);
       const hits = parseInt((await env.QUOTA.get(hitsKey())) || '0', 10);
+      const lastError = await env.QUOTA.get('lasterror');
       return Response.json(
-        { used, hits, cap: DAILY_CAP, remaining: Math.max(0, DAILY_CAP - used) },
+        { used, hits, cap: DAILY_CAP, remaining: Math.max(0, DAILY_CAP - used), lastError },
         { headers: cors() }
       );
+    }
+
+    if (url.pathname === '/selftest') {
+      try {
+        const r = await env.AI.run(MODEL, { prompt: 'a red apple on a table' });
+        const kind = r && r.constructor ? r.constructor.name : typeof r;
+        return Response.json({ ok: true, resultType: kind, hasImage: !!(r && typeof r.image === 'string') }, { headers: cors() });
+      } catch (e) {
+        return Response.json({ ok: false, detail: String((e && e.message) || e) }, { headers: cors() });
+      }
     }
 
     if (url.pathname === '/generate' && request.method === 'POST') {
@@ -48,11 +59,8 @@ export default {
         }
         const prompt = String(body.prompt || '').slice(0, 2000);
         if (!prompt) return Response.json({ error: 'no_prompt' }, { status: 400, headers: cors() });
-        const seed = Math.abs(parseInt(body.seed || '0', 10) || 0) % 1000000;
-        const width = [768, 832, 896, 1024].includes(body.width) ? body.width : 1024;
-        const height = [1024, 1152, 1216, 1280].includes(body.height) ? body.height : 1280;
 
-        const result = await env.AI.run(MODEL, { prompt, seed, width, height, num_steps: 4 });
+        const result = await env.AI.run(MODEL, { prompt });
         ctx.waitUntil(env.QUOTA.put(todayKey(), String(used + 1), { expirationTtl: 60 * 60 * 48 }));
 
         if (result && typeof result === 'object' && typeof result.image === 'string') {
@@ -63,8 +71,10 @@ export default {
         }
         return new Response(result, { headers: cors({ 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }) });
       } catch (e) {
+        const detail = String((e && e.message) || e);
+        ctx.waitUntil(env.QUOTA.put('lasterror', detail, { expirationTtl: 60 * 60 * 48 }));
         return Response.json(
-          { error: 'worker_error', detail: String((e && e.message) || e) },
+          { error: 'worker_error', detail },
           { status: 500, headers: cors() }
         );
       }
