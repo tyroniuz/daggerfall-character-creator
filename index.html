@@ -46,13 +46,19 @@
   .btn:hover{background:#35321f}
   .btn.primary{background:var(--gold);color:#171400;font-weight:700;border-color:var(--gold)}
   .btn.primary:hover{background:#ffe27a}
-  .frame{border:2px solid var(--gold);border-radius:8px;background:#101014;aspect-ratio:4/5;
+  .frames{display:flex;gap:16px}
+  .shot{flex:1;min-width:0}
+  .shot h3{font-family:Cinzel,serif;color:var(--gold);text-align:center;font-size:14px;letter-spacing:.18em;margin:0 0 8px}
+  .frame{border:2px solid var(--gold);border-radius:8px;background:#101014;
          display:flex;align-items:center;justify-content:center;overflow:hidden;position:relative;
          box-shadow:0 0 34px rgba(255,217,74,.12)}
+  .frame.bust{aspect-ratio:4/5}
+  .frame.full{aspect-ratio:9/16}
   .frame img{width:100%;height:100%;object-fit:cover;display:none}
-  .frame .placeholder{padding:28px;text-align:center;color:#8f897a;font-style:italic}
+  .frame .placeholder{padding:22px;text-align:center;color:#8f897a;font-style:italic;font-size:16px}
   .frame .loading{position:absolute;inset:0;display:none;align-items:center;justify-content:center;
-         background:rgba(10,10,12,.72);color:var(--gold);font-family:Cinzel,serif;letter-spacing:.1em;text-align:center;padding:20px}
+         background:rgba(10,10,12,.72);color:var(--gold);font-family:Cinzel,serif;letter-spacing:.08em;text-align:center;padding:16px;font-size:14px}
+  .dl{display:none;text-align:center;text-decoration:none;margin-top:10px}
   .prompt-text{color:var(--gold);text-align:center;font-style:italic;margin:14px 6px 0;font-size:16.5px;min-height:24px}
   .portrait-actions{display:flex;gap:10px;margin-top:12px}
   .portrait-actions .btn{margin-top:0}
@@ -67,6 +73,9 @@
     main{flex-direction:column}
     .controls{flex:none;width:100%}
     .portrait-wrap{width:100%}
+  }
+  @media (max-width:560px){
+    .frames{flex-direction:column}
   }
 </style>
 </head>
@@ -98,19 +107,33 @@
     <div class="attrs" id="attrs"></div>
     <div class="points">POINTS LEFT: <span id="points">0</span></div>
     <button class="btn" id="reroll">Reroll Attributes</button>
-    <button class="btn primary" id="gen">⚔️ Generate Portrait</button>
+    <button class="btn primary" id="gen">⚔️ Generate Portraits</button>
   </div>
 
   <div class="portrait-wrap">
-    <div class="frame">
-      <div class="placeholder" id="placeholder">Choose your hero, then press<br><strong>Generate Portrait</strong><br>to summon their likeness.</div>
-      <img id="portrait" alt="AI-generated character portrait">
-      <div class="loading" id="loading">SUMMONING PORTRAIT…<br><span style="font-size:13px;letter-spacing:0">(free generator — can take up to a minute)</span></div>
+    <div class="frames">
+      <div class="shot">
+        <h3>PORTRAIT</h3>
+        <div class="frame bust">
+          <div class="placeholder" id="ph-bust">Choose your hero, then press<br><strong>Generate Portraits</strong>.</div>
+          <img id="img-bust" alt="AI-generated character bust portrait">
+          <div class="loading" id="ld-bust">SUMMONING PORTRAIT…</div>
+        </div>
+        <a class="btn dl" id="dl-bust" download="daggerfall-portrait.png">⬇ Download Portrait</a>
+      </div>
+      <div class="shot">
+        <h3>FULL BODY</h3>
+        <div class="frame full">
+          <div class="placeholder" id="ph-full">Your hero, head to toe.</div>
+          <img id="img-full" alt="AI-generated full body character portrait">
+          <div class="loading" id="ld-full">SUMMONING…</div>
+        </div>
+        <a class="btn dl" id="dl-full" download="daggerfall-fullbody.png">⬇ Download Full Body</a>
+      </div>
     </div>
     <p class="prompt-text" id="promptText"></p>
     <div class="portrait-actions">
       <button class="btn" id="newseed" disabled>🎲 New Version</button>
-      <a class="btn" id="download" style="text-align:center;text-decoration:none;display:none" download="daggerfall-hero.png">⬇ Download Portrait</a>
     </div>
   </div>
 </main>
@@ -157,7 +180,7 @@ const RACES = {
   "High Elf":   {look:"a tall, golden-skinned High Elf (Altmer) with an air of ancient pride", names:["Alandil","Elanwe","Thalor","Liriel","Caelorn","Aeliana","Faendal","Nurelion"]},
   "Wood Elf":   {look:"a small, quick Wood Elf (Bosmer) with wild hair and a feral grin", names:["Faendil","Sylwen","Boriel","Nimue","Thorn","Elowen","Cirdan","Wynn"]},
   "Argonian":   {look:"an Argonian, a reptilian humanoid with scaled green skin and a crested head", names:["Deekus","Teinaava","Shadows-Scale","Veezara","Okan-Shei","Madesi","Jaree-Ra","An-Xileel"]},
-  "Khajiit":    {look:"a Khajiit, a feline humanoid with striped fur, whiskers and a long tail", names:["J'zargo","Ma'randru"," Kharjo".trim(),"Ahkari","Dro'marash","Ra'zhinda","S'krivva","M'aiq"]}
+  "Khajiit":    {look:"a Khajiit, a feline humanoid with striped fur, whiskers and a long tail", names:["J'zargo","Ma'randru","Kharjo","Ahkari","Dro'marash","Ra'zhinda","S'krivva","M'aiq"]}
 };
 const CLASSES = ["Acrobat","Archer","Assassin","Barbarian","Bard","Battlemage","Burglar","Healer",
   "Knight","Mage","Monk","Nightblade","Ranger","Rogue","Sorcerer","Spellsword","Thief","Warrior"];
@@ -205,35 +228,58 @@ function genName(){
 document.getElementById('namegen').onclick = genName;
 
 let seed = Math.floor(Math.random()*999999);
-function buildPrompt(){
+let timers = [];
+function clearTimers(){ timers.forEach(t => clearTimeout(t)); timers = []; }
+
+function heroBase(){
   const race = raceSel.value, cls = clsSel.value, gender = document.getElementById('gender').value;
   const name = document.getElementById('charname').value.trim();
-  return `A highly detailed, fantasy-style portrait of ${RACES[race].look}, a ${gender.toLowerCase()} ${cls.toLowerCase()} from The Elder Scrolls: Daggerfall${name ? `, named ${name}` : ''}. Hyperrealistic, 4K, cinematic lighting, intense gaze, intricate details, epic pose.`;
+  return { text:`${RACES[race].look}, a ${gender.toLowerCase()} ${cls.toLowerCase()} from The Elder Scrolls: Daggerfall${name ? `, named ${name}` : ''}`, name };
 }
-function loadPortrait(){
-  const prompt = buildPrompt();
-  const img = document.getElementById('portrait');
-  const loading = document.getElementById('loading');
-  document.getElementById('promptText').textContent = '“' + prompt + '”';
-  document.getElementById('placeholder').style.display = 'none';
-  loading.style.display = 'flex'; img.style.display = 'none';
+function loadShot(kind, prompt, w, h, delayMs){
+  const img = document.getElementById('img-'+kind);
+  const ld  = document.getElementById('ld-'+kind);
+  const ph  = document.getElementById('ph-'+kind);
+  const dl  = document.getElementById('dl-'+kind);
+  ph.style.display = 'none'; img.style.display = 'none'; dl.style.display = 'none';
+  ld.style.display = 'flex';
+  ld.textContent = delayMs ? 'BREWING — THE FREE FORGE MAKES ONE PICTURE AT A TIME…' : 'SUMMONING…';
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&seed=${seed}&nologo=true&model=flux`;
+  let tries = 0;
+  const attempt = () => {
+    tries++;
+    const probe = new Image();
+    probe.onload = () => {
+      img.src = url; img.style.display = 'block'; ld.style.display = 'none';
+      dl.href = url; dl.style.display = 'block';
+      document.getElementById('newseed').disabled = false;
+    };
+    probe.onerror = () => {
+      if (tries < 12) {
+        ld.textContent = 'THE FORGE IS BUSY — RETRYING…';
+        timers.push(setTimeout(attempt, 15000));
+      } else {
+        ld.style.display = 'none'; ph.style.display = 'block';
+        ph.textContent = 'The forge did not answer this time — press Generate Portraits to try again.';
+        document.getElementById('newseed').disabled = false;
+      }
+    };
+    probe.src = url + '&_try=' + tries;
+  };
+  timers.push(setTimeout(attempt, delayMs || 0));
+}
+function generate(){
+  clearTimers();
   document.getElementById('newseed').disabled = true;
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1280&seed=${seed}&nologo=true&model=flux`;
-  const probe = new Image();
-  probe.onload = () => {
-    img.src = url; img.style.display = 'block'; loading.style.display = 'none';
-    const dl = document.getElementById('download'); dl.href = url; dl.style.display = 'block';
-    document.getElementById('newseed').disabled = false;
-  };
-  probe.onerror = () => {
-    loading.style.display = 'none';
-    document.getElementById('promptText').textContent = 'The portrait spirit did not answer this time — press Generate Portrait to try again.';
-    document.getElementById('newseed').disabled = false;
-  };
-  probe.src = url;
+  const hero = heroBase();
+  const bustPrompt = `A highly detailed, fantasy-style portrait of ${hero.text}. Hyperrealistic, 4K, cinematic lighting, intense gaze, intricate details, epic pose.`;
+  const fullPrompt = `A highly detailed, fantasy-style FULL BODY portrait of ${hero.text}, standing heroically, visible from head to toe, complete outfit, armor, weapons and boots. Hyperrealistic, 4K, cinematic lighting, intricate details, epic pose.`;
+  document.getElementById('promptText').textContent = '“' + bustPrompt + '”';
+  loadShot('bust', bustPrompt, 1024, 1280, 0);
+  loadShot('full', fullPrompt, 832, 1472, 20000);
 }
-document.getElementById('gen').onclick = loadPortrait;
-document.getElementById('newseed').onclick = () => { seed = Math.floor(Math.random()*999999); loadPortrait(); };
+document.getElementById('gen').onclick = generate;
+document.getElementById('newseed').onclick = () => { seed = Math.floor(Math.random()*999999); generate(); };
 
 reroll();
 genName();
