@@ -122,7 +122,7 @@
       <div class="shot">
         <h3>FULL BODY</h3>
         <div class="frame">
-          <div class="placeholder" id="ph-full">Your hero, head to toe — drawn from the portrait, so they match.</div>
+          <div class="placeholder" id="ph-full">Your hero, head to toe — same hero, same seed, drawn to match the portrait.</div>
           <img id="img-full" alt="AI-generated full body character portrait">
           <div class="loading" id="ld-full">SUMMONING…</div>
         </div>
@@ -130,6 +130,7 @@
       </div>
     </div>
     <p class="prompt-text" id="promptText"></p>
+    <p class="prompt-text" id="forgeStatus" style="font-style:normal;font-family:Cinzel,serif;font-size:14px;letter-spacing:.05em"></p>
     <div class="portrait-actions">
       <button class="btn" id="newseed" disabled>🎲 New Version</button>
     </div>
@@ -162,11 +163,11 @@
 <footer>
   <p>Unofficial fan project. Not affiliated with or endorsed by Bethesda Softworks, ZeniMax Media, or
      OnceLost Games. Daggerfall is a trademark of ZeniMax Media Inc.<br>
-     Portraits are generated free in your browser by
-     <a href="https://pollinations.ai" target="_blank" rel="noopener">Pollinations.ai</a> — no account, no key, no cost.<br>
+     Portraits are painted by FLUX.1 on our own Cloudflare forge — a free daily allotment,
+     first come first served, rekindled at midnight UTC.<br>
      The 2024 original lives on WebSim as
      <a href="https://websim.com/@tyroniuz/daggerfall-character-creator-ai-enhanced-edition/1" target="_blank" rel="noopener">@tyroniuz's Daggerfall Character Creator</a>.<br>
-     Rebuilt 2026 by Ty Duncan with Remy · <a href="https://ai-weaver.com">AI Weaver</a></p>
+     Rebuilt 2026 by Ty Duncan with Remy · <a href="https://ai-weaver.com">AI Weaver</a> · v4.0</p>
 </footer>
 
 <script>
@@ -225,32 +226,20 @@ function genName(){
 }
 document.getElementById('namegen').onclick = genName;
 
-/* ---------- Portrait generation ----------
-   Free tier rule (verified): 1 image per 45 seconds per visitor network,
-   and a too-soon request returns a "free limit reached" PLACEHOLDER IMAGE
-   (HTTP 200) instead of an error — so success is checked by aspect ratio:
-   real results match the requested 1024x1280 (0.80); the placeholder does not.
-   The full-body shot uses Pollinations' kontext image-to-image model with
-   the bust portrait as the reference image, so both shots show the same hero. */
+/* ---------- Portrait generation (v4.0 — our own Cloudflare forge) ----------
+   The page asks Ty's own Worker (daggerfall-forge) to paint each picture with
+   FLUX.1-schnell on Workers AI — a free daily allotment on Ty's Cloudflare
+   account, never a shared public faucet. The Worker counts generations per
+   day and answers 429 when the day's allotment is spent; the page turns that
+   into an honest "the forge is resting" message instead of a broken picture. */
+const FORGE_URL = 'https://daggerfall-forge.tyroniuz.workers.dev';
 let seed = Math.floor(Math.random()*999999);
-let timers = [], ticker = null;
-function clearAll(){
-  timers.forEach(t => clearTimeout(t)); timers = [];
-  if (ticker) { clearInterval(ticker); ticker = null; }
-}
-const EXPECT_RATIO = 1024/1280, RATIO_TOL = 0.06, FREE_WAIT_MS = 47000;
+let busy = false;
 
 function heroText(){
   const race = raceSel.value, cls = clsSel.value, gender = document.getElementById('gender').value;
   const name = document.getElementById('charname').value.trim();
   return `${RACES[race].look}, a ${gender.toLowerCase()} ${cls.toLowerCase()} from The Elder Scrolls: Daggerfall${name ? `, named ${name}` : ''}`;
-}
-function bustURL(prompt){
-  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1280&seed=${seed}&nologo=true&model=flux`;
-}
-function fullURL(prompt, refURL){
-  const base = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1280&seed=${seed}&nologo=true`;
-  return refURL ? `${base}&model=kontext&image=${encodeURIComponent(refURL)}` : `${base}&model=flux`;
 }
 function showShot(kind, url){
   const img = document.getElementById('img-'+kind);
@@ -259,107 +248,76 @@ function showShot(kind, url){
   const dl = document.getElementById('dl-'+kind);
   dl.href = url; dl.style.display = 'block';
 }
-function failShot(kind, msg){
+function frameNote(kind, msg){
   document.getElementById('ld-'+kind).style.display = 'none';
   const ph = document.getElementById('ph-'+kind);
   ph.style.display = 'block'; ph.textContent = msg;
-  document.getElementById('newseed').disabled = false;
 }
-/* The rate-limit and sign-in notices come back as full-size IMAGES whose
-   background is a flat cream card. Real portraits are photographic and dark.
-   Sample the pixels: if most of the frame is that cream color, it is a notice,
-   not a hero. If the canvas is blocked, we cannot check — accept the image. */
-function looksLikeNotice(img){
+async function fetchQuota(){
   try {
-    const c = document.createElement('canvas');
-    c.width = 32; c.height = 40;
-    const ctx = c.getContext('2d');
-    ctx.drawImage(img, 0, 0, 32, 40);
-    const d = ctx.getImageData(0, 0, 32, 40).data;
-    let cream = 0, total = 0;
-    for (let i = 0; i < d.length; i += 16) {
-      const r = d[i], g = d[i+1], b = d[i+2];
-      total++;
-      if (r > 240 && g > 232 && b > 200) cream++;
-    }
-    return total > 0 && (cream / total) > 0.35;
-  } catch (e) { return false; }
+    const r = await fetch(FORGE_URL + '/quota');
+    if (!r.ok) return;
+    const q = await r.json();
+    const heroes = Math.floor(q.remaining / 2);
+    document.getElementById('forgeStatus').textContent = heroes > 0
+      ? `🔥 THE FORGE CAN PAINT ${heroes} MORE HERO${heroes === 1 ? '' : 'ES'} TODAY`
+      : '🌙 THE FORGE HAS PAINTED TODAY\'S HEROES — IT REKINDLES AT MIDNIGHT UTC';
+  } catch (e) { /* quota line is a courtesy; never block the page on it */ }
 }
-/* Load url into kind's frame; onBad fires when the answer is an error OR a notice card. */
-function tryLoad(kind, url, triesLeft, onBad){
+async function genPart(kind, prompt){
   const ld = document.getElementById('ld-'+kind);
-  const probe = new Image();
-  probe.crossOrigin = 'anonymous';
-  probe.onload = () => {
-    const ratio = probe.naturalWidth / Math.max(1, probe.naturalHeight);
-    const badRatio = Math.abs(ratio - EXPECT_RATIO) > RATIO_TOL;
-    if (!badRatio && !looksLikeNotice(probe)) { showShot(kind, url); onBad(null); }
-    else if (triesLeft > 0) {
-      ld.textContent = 'THE FORGE IS BUSY — RETRYING…';
-      timers.push(setTimeout(() => tryLoad(kind, url, triesLeft-1, onBad), 15000));
-    } else onBad('placeholder');
-  };
-  probe.onerror = () => {
-    if (triesLeft > 0) {
-      ld.textContent = 'THE FORGE IS BUSY — RETRYING…';
-      timers.push(setTimeout(() => tryLoad(kind, url, triesLeft-1, onBad), 15000));
-    } else onBad('error');
-  };
-  probe.src = url + '&_try=' + (Date.now() % 100000);
+  ld.style.display = 'flex';
+  ld.textContent = kind === 'bust' ? 'PAINTING YOUR PORTRAIT…' : 'PAINTING HEAD TO TOE…';
+  const res = await fetch(FORGE_URL + '/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt, seed, width: 1024, height: 1280 })
+  });
+  if (res.status === 429) throw new Error('resting');
+  if (!res.ok) throw new Error('forge_error');
+  const blob = await res.blob();
+  showShot(kind, URL.createObjectURL(blob));
 }
-function startFullBody(bustUrl, hero, startedAt){
-  const ld = document.getElementById('ld-full');
-  const refPrompt = `Show this exact same character in a full body portrait, standing heroically, visible from head to toe, complete outfit, armor, weapons and boots, same face, same hairstyle, same clothing style. Highly detailed fantasy art, cinematic lighting.`;
-  const plainPrompt = `A highly detailed, fantasy-style FULL BODY portrait of ${hero}, standing heroically, visible from head to toe, complete outfit, armor, weapons and boots. Hyperrealistic, 4K, cinematic lighting, intricate details, epic pose.`;
-  const begin = () => {
-    ld.textContent = 'DRAWING YOUR HERO HEAD TO TOE…';
-    /* First choice: kontext image-to-image from the bust. Fallback: plain flux. */
-    tryLoad('full', fullURL(refPrompt, bustUrl), 3, (why) => {
-      if (why === null) { document.getElementById('newseed').disabled = false; return; }
-      ld.style.display = 'flex'; ld.textContent = 'REDRAWING FROM SCRATCH…';
-      tryLoad('full', fullURL(plainPrompt, null), 5, (why2) => {
-        if (why2 !== null) failShot('full', 'The forge did not answer this time — press Generate Portraits to try again.');
-        else document.getElementById('newseed').disabled = false;
-      });
-    });
-  };
-  const wait = Math.max(0, FREE_WAIT_MS - (Date.now() - startedAt));
-  if (wait > 0) {
-    ld.style.display = 'flex';
-    const tick = () => {
-      const left = Math.ceil((FREE_WAIT_MS - (Date.now() - startedAt)) / 1000);
-      if (left <= 0) { if (ticker) { clearInterval(ticker); ticker = null; } begin(); }
-      else ld.textContent = `FULL BODY IN ${left}… (THE FREE FORGE PAINTS ONE PICTURE EVERY 45 SECONDS)`;
-    };
-    tick(); ticker = setInterval(tick, 500);
-  } else begin();
-}
-function generate(){
-  clearAll();
+async function generate(){
+  if (busy) return;
+  busy = true;
   document.getElementById('newseed').disabled = true;
   ['bust','full'].forEach(k => {
     document.getElementById('ph-'+k).style.display = 'none';
     document.getElementById('img-'+k).style.display = 'none';
     document.getElementById('dl-'+k).style.display = 'none';
-    const ld = document.getElementById('ld-'+k);
-    ld.style.display = 'flex'; ld.textContent = 'SUMMONING…';
   });
   const hero = heroText();
   const bustPrompt = `A highly detailed, fantasy-style portrait of ${hero}. Hyperrealistic, 4K, cinematic lighting, intense gaze, intricate details, epic pose.`;
+  const fullPrompt = `A highly detailed, fantasy-style FULL BODY portrait of ${hero}, standing heroically, visible from head to toe, complete outfit, armor, weapons and boots. Hyperrealistic, 4K, cinematic lighting, intricate details, epic pose.`;
   document.getElementById('promptText').textContent = '“' + bustPrompt + '”';
-  const startedAt = Date.now();
-  const bUrl = bustURL(bustPrompt);
-  tryLoad('bust', bUrl, 8, (why) => {
-    if (why !== null) {
-      failShot('bust', 'The forge did not answer this time — press Generate Portraits to try again.');
-      failShot('full', 'Waiting on the portrait first — press Generate Portraits to try again.');
-      return;
-    }
-    startFullBody(bUrl, hero, startedAt);
-  });
+  try {
+    await genPart('bust', bustPrompt);
+  } catch (e) {
+    const resting = e.message === 'resting';
+    frameNote('bust', resting
+      ? 'The forge has painted its last hero for today — it rekindles at midnight UTC. Come back tomorrow!'
+      : 'The forge did not answer this time — press Generate Portraits to try again.');
+    frameNote('full', resting
+      ? 'The forge is resting — portraits return at midnight UTC.'
+      : 'Waiting on the portrait first — press Generate Portraits to try again.');
+    busy = false; fetchQuota(); return;
+  }
+  try {
+    await genPart('full', fullPrompt);
+  } catch (e) {
+    frameNote('full', e.message === 'resting'
+      ? 'The portrait drained the forge — the full body will have to wait for tomorrow\'s fire (midnight UTC).'
+      : 'The full-body painting failed this time — press New Version to try the pair again.');
+  }
+  document.getElementById('newseed').disabled = false;
+  busy = false;
+  fetchQuota();
 }
 document.getElementById('gen').onclick = generate;
 document.getElementById('newseed').onclick = () => { seed = Math.floor(Math.random()*999999); generate(); };
+fetchQuota();
+
 
 reroll();
 genName();
